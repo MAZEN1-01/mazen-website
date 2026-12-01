@@ -46,6 +46,98 @@
             opener?.focus();
         });
     }
+    // Delegate to both grids so newly loaded works receive the same interaction.
+    const tiltMotion = window.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+    let activeCard = null;
+    let pendingFrame = 0;
+    const resetTilt = () => {
+        cancelAnimationFrame(pendingFrame);
+        pendingFrame = 0;
+        if (!activeCard) return;
+        activeCard.classList.remove('is-tilting');
+        ['--tilt-x', '--tilt-y', '--glare-x', '--glare-y'].forEach(name => activeCard.style.removeProperty(name));
+        activeCard = null;
+    };
+    [grid, videoGrid].forEach(surface => {
+        surface.addEventListener('pointermove', event => {
+            if (!tiltMotion.matches || event.pointerType === 'touch') return;
+            const card = event.target.closest('.photo-card, .video-card');
+            const video = card?.querySelector('video');
+            if (!card || (video && card.classList.contains('is-viewing'))) {
+                resetTilt();
+                return;
+            }
+            if (activeCard !== card) {
+                resetTilt();
+                activeCard = card;
+            }
+            // Measure the untransformed grid, avoiding feedback from the card tilt.
+            const bounds = surface.getBoundingClientRect();
+            const x = Math.max(0, Math.min(1, (event.clientX - bounds.left - card.offsetLeft) / card.offsetWidth));
+            const y = Math.max(0, Math.min(1, (event.clientY - bounds.top - card.offsetTop) / card.offsetHeight));
+            cancelAnimationFrame(pendingFrame);
+            pendingFrame = requestAnimationFrame(() => {
+                card.style.setProperty('--tilt-x', `${(0.5 - y) * 24}deg`);
+                card.style.setProperty('--tilt-y', `${(x - 0.5) * 24}deg`);
+                card.style.setProperty('--glare-x', `${x * 100}%`);
+                card.style.setProperty('--glare-y', `${y * 100}%`);
+                card.classList.add('is-tilting');
+            });
+        });
+        surface.addEventListener('pointerout', event => {
+            if (activeCard && !activeCard.contains(event.relatedTarget)) resetTilt();
+        });
+        surface.addEventListener('pointercancel', resetTilt);
+        surface.addEventListener('click', resetTilt);
+    });
+    tiltMotion.addEventListener('change', resetTilt);
+    window.addEventListener('blur', resetTilt);
+    document.addEventListener('visibilitychange', resetTilt);
+    document.addEventListener('play', resetTilt, true);
+    ['play', 'pause', 'ended'].forEach(type => document.addEventListener(type, event => {
+        if (event.target.tagName === 'VIDEO') {
+            event.target.closest('.video-card')?.classList.toggle('is-playing', !event.target.paused && !event.target.ended);
+        }
+    }, true));
+    const prepareVideoCards = () => {
+        videoGrid.querySelectorAll('.video-card').forEach(card => {
+            if (card.querySelector('.video-start')) return;
+            const video = card.querySelector('video');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'video-start';
+            button.setAttribute('aria-label', `تشغيل ${video.getAttribute('aria-label') || 'المقطع'}`);
+            const icon = document.createElement('span');
+            icon.className = 'video-start-icon';
+            icon.setAttribute('aria-hidden', 'true');
+            icon.textContent = '▶';
+            button.append(icon);
+            card.append(button);
+            video.controls = false;
+            const resetPreview = () => {
+                video.controls = false;
+                card.classList.remove('is-viewing');
+                button.hidden = false;
+            };
+            button.addEventListener('click', async () => {
+                resetTilt();
+                card.classList.add('is-viewing');
+                video.controls = true;
+                button.hidden = true;
+                try {
+                    await video.play();
+                    video.focus();
+                } catch {
+                    resetPreview();
+                    button.focus();
+                }
+            });
+            video.addEventListener('ended', resetPreview);
+            video.addEventListener('error', resetPreview);
+            video.tabIndex = 0;
+        });
+    };
+    prepareVideoCards();
     // Static files remain the source of truth; GitHub Pages needs no server or database.
     const loadWorks = async () => {
         const response = await fetch('content/works.json', { cache: 'no-cache' });
@@ -107,6 +199,7 @@
         }
         grid.prepend(photos);
         videoGrid.prepend(videos);
+        prepareVideoCards();
         document.querySelector('#photo-count').textContent = grid.children.length;
         document.querySelector('#video-count').textContent = videoGrid.children.length;
     };
